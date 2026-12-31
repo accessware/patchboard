@@ -1,0 +1,63 @@
+# patchboard
+
+Registers keyboard shortcuts system-wide, so they work whichever program has focus. Each one is a [key-chord](https://github.com/accessware/key-chord) `KeyChord` with a value of your choosing, which your callback gets when it's pressed. It works with any GUI toolkit, or none.
+
+```rust
+use std::sync::mpsc;
+
+use patchboard::{Error, Hotkeys, KeyChord};
+
+#[derive(Clone, Copy, Debug)]
+enum Action {
+	ShowHide,
+	NextItem,
+}
+
+let (sender, pressed) = mpsc::channel();
+let hotkeys = Hotkeys::new(move |&action| {
+	let _ = sender.send(action);
+});
+for (chord, action) in [("Ctrl+Alt+H", Action::ShowHide), ("Ctrl+Alt+Down", Action::NextItem)] {
+	let chord = KeyChord::parse(chord).expect("the chord is valid");
+	match hotkeys.register(&chord, action) {
+		// This platform has none, so there's nothing the user can do about it.
+		Ok(()) | Err(Error::Unsupported) => {}
+		Err(error) => eprintln!("{} won't work: {error}", chord.to_display_string()),
+	}
+}
+for action in pressed {
+	println!("{action:?}");
+}
+```
+
+- Each registration succeeds or fails on its own, and the error says whether the chord is taken, the keyboard layout has no such key, or the platform has no hotkeys.
+- `register` repeats while the chord is held down. `register_without_repeat` calls back once, for actions such as showing and hiding a window.
+- `unregister` and `clear` change the hotkeys while they're in use, such as after the user picks new ones.
+- Dropping `Hotkeys` gives every chord back.
+
+## The callback
+
+The callback runs on a thread that patchboard starts, one press at a time. Use it to pass the value along, not to do the work. In a wxDragon app, pass it to the UI thread with `post_to_ui` from [wx-tasks](https://github.com/accessware/wx-utils):
+
+```rust
+let hotkeys = Hotkeys::new(|&action| wx_tasks::post_to_ui(move || run(action)));
+```
+
+- If the callback panics, only that press is lost.
+- The callback can drop the `Hotkeys`, but it panics if it registers or unregisters a chord.
+- Dropping `Hotkeys` waits for a running callback for up to a second. An app that is closing can drop it without the risk of hanging.
+
+## Platforms
+
+| Platform | Support |
+| --- | --- |
+| Windows | Yes, with `RegisterHotKey` |
+| Linux and macOS | No. Everything compiles, and each registration returns `Error::Unsupported` |
+
+On Windows, a character key is looked up in the keyboard layout of the thread that registers it. If the user switches layouts, register the hotkeys again to follow the new one. Windows keeps some chords for itself, such as Win+L, and reports those as taken.
+
+To try it, run `cargo run --example demo`.
+
+## License
+
+MIT
