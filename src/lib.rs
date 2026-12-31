@@ -87,7 +87,8 @@ impl error::Error for Error {
 /// The app's global hotkeys, each with a value of type `T`, such as an enum of actions.
 ///
 /// One is enough for a whole app. Hotkeys can be registered and unregistered while it's in use,
-/// from any thread but the one that runs the callback.
+/// from any thread but the one that runs the callback. Each change waits for a callback that's
+/// running to return, so the callback shouldn't wait for the thread that makes changes.
 ///
 /// Dropping it gives every chord back to the system, and the callback isn't called after that. If
 /// the callback is running, the drop waits for it to return, but for no longer than a second, so a
