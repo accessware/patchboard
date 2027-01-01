@@ -52,9 +52,12 @@ let hotkeys = Hotkeys::new(|&action| wx_tasks::post_to_ui(move || run(action)));
 | Platform | Support |
 | --- | --- |
 | Windows | Yes, with `RegisterHotKey` |
-| Linux and macOS | No. Everything compiles, and each registration returns `Error::Unsupported` |
+| macOS | Yes, with Carbon's `RegisterEventHotKey`, which needs no Accessibility or Input Monitoring permission |
+| Linux | No. Everything compiles, and each registration returns `Error::Unsupported` |
 
 On Windows, letters and digits work on any keyboard layout, including one without Latin letters. Punctuation is looked up in the layout of the thread that registers it. If the user switches layouts, register the hotkeys again to follow the new one. `*` and `+` are always the numeric keypad's. Windows keeps some chords for itself, such as Win+L, and reports those as taken.
+
+On macOS, a press arrives through the main thread's event loop, which a GUI toolkit runs already. Without one, nothing is delivered, and the demo runs Carbon's own. The callback still runs on a thread patchboard starts. Ctrl in a chord is Cmd, Raw Ctrl is Control, and Alt is Option. A Mac has no Win key, so a chord with it gives an error. The system doesn't repeat a held chord, so `register` and `register_without_repeat` are the same. Letters and digits are found on the keyboard layout in use, or a US one's keys when it types none, or when called off the main thread, which macOS doesn't allow the layout to be read from. `*` and `+` are always the numeric keypad's. Keys that aren't ASCII, such as `Ö`, always give `NoSuchKey`, even on a layout that has them. Apple marks Carbon's calls for registering hotkeys as not thread safe, so patchboard makes them one at a time, but it's best to change hotkeys from the main thread. A Mac lets programs share a chord, so `Taken` only means this app already has it, or that the system keeps it. macOS 15 and later refuse a chord with no modifier other than Shift or Option.
 
 To try it, run `cargo run --example demo`.
 

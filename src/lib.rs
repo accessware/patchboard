@@ -32,10 +32,13 @@
 //! }
 //! ```
 //!
-//! Only Windows has an implementation. On other platforms, every registration gives
-//! [`Error::Unsupported`].
+//! Windows and macOS have an implementation. On other platforms, every registration gives
+//! [`Error::Unsupported`]. On macOS, a press only arrives while the main thread runs an event loop, as a GUI
+//! toolkit's does.
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;
 #[cfg(windows)]
 mod windows;
@@ -43,7 +46,9 @@ mod windows;
 use std::{error, fmt, io};
 
 pub use key_chord::{self, KeyChord};
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(not(any(windows, target_os = "macos")))]
 use unsupported as platform;
 #[cfg(windows)]
 use windows as platform;
@@ -58,7 +63,8 @@ pub enum Error {
 	/// No key on the keyboard layout in use types the chord's character.
 	NoSuchKey,
 	/// Something already has the chord, nearly always another program, or else a hotkey this one
-	/// registered before.
+	/// registered before. macOS lets programs share a chord, so there it's only one this app
+	/// registered before, or one that the system keeps for itself.
 	Taken,
 	/// The system refused for another reason.
 	Other(io::Error),
