@@ -32,10 +32,13 @@
 //! }
 //! ```
 //!
-//! Only Windows has an implementation. On other platforms, every registration gives
-//! [`Error::Unsupported`].
+//! Windows and macOS have an implementation. On other platforms, every registration gives
+//! [`Error::Unsupported`]. On macOS, a press only arrives while the main thread runs an event loop, as a GUI
+//! toolkit's does.
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;
 #[cfg(windows)]
 mod windows;
@@ -43,7 +46,9 @@ mod windows;
 use std::{error, fmt, io};
 
 pub use key_chord::{self, KeyChord};
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(not(any(windows, target_os = "macos")))]
 use unsupported as platform;
 #[cfg(windows)]
 use windows as platform;

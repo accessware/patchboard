@@ -22,10 +22,34 @@ fn main() {
 			Err(error) => println!("{} won't work: {error}", chord.to_platform_string()),
 		}
 	}
+	// On macOS, presses arrive through the main thread's event loop, as in any GUI app.
+	#[cfg(target_os = "macos")]
+	{
+		std::thread::spawn(move || {
+			for name in pressed {
+				println!("Pressed {name}.");
+				if name == "quit" {
+					break;
+				}
+			}
+			// SAFETY: takes no arguments, and may be called from any thread.
+			unsafe { QuitApplicationEventLoop() };
+		});
+		// SAFETY: takes no arguments, and runs on the main thread.
+		unsafe { RunApplicationEventLoop() };
+	}
+	#[cfg(not(target_os = "macos"))]
 	for name in pressed {
 		println!("Pressed {name}.");
 		if name == "quit" {
 			break;
 		}
 	}
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+	fn RunApplicationEventLoop();
+	fn QuitApplicationEventLoop();
 }
