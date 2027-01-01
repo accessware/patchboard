@@ -36,6 +36,7 @@ const EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 const TYPE_EVENT_HOT_KEY_ID: u32 = u32::from_be_bytes(*b"hkid");
 const SIGNATURE: u32 = u32::from_be_bytes(*b"Ptbd");
 const EVENT_HOT_KEY_EXISTS: OsStatus = -9878;
+const EVENT_INTERNAL_ERROR: OsStatus = -9868;
 const EVENT_NOT_HANDLED: OsStatus = -9874;
 
 const CMD_KEY: u32 = 0x0100;
@@ -177,6 +178,18 @@ fn os_error(what: &str, status: OsStatus) -> Error {
 	Error::Other(io::Error::other(format!("{what} (status {status})")))
 }
 
+/// Why `RegisterEventHotKey` refused a chord with these `modifiers`.
+fn refusal(status: OsStatus, modifiers: u32) -> Error {
+	match status {
+		EVENT_HOT_KEY_EXISTS => Error::Taken,
+		// All that macOS 15 and later say about a chord with only these.
+		EVENT_INTERNAL_ERROR if modifiers != 0 && modifiers & !(OPTION_KEY | SHIFT_KEY) == 0 => {
+			Error::Other(io::Error::other("macOS needs a system-wide hotkey to have Cmd or Control"))
+		}
+		_ => os_error("the system refused", status),
+	}
+}
+
 /// One registered hotkey, which the `Hotkeys` that made it has to give back.
 struct Registered {
 	id: u32,
@@ -282,7 +295,7 @@ impl<T: Send + 'static> Hotkeys<T> {
 			}
 			status => {
 				ROUTES.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
-				Err(if status == EVENT_HOT_KEY_EXISTS { Error::Taken } else { os_error("the system refused", status) })
+				Err(refusal(status, modifiers))
 			}
 		}
 	}
@@ -627,6 +640,18 @@ mod tests {
 		assert_eq!(modifiers(KeyChord::new("B").ctrl()).unwrap(), CMD_KEY);
 		assert_eq!(modifiers(KeyChord::new("B").raw_ctrl()).unwrap(), CONTROL_KEY);
 		assert!(modifiers(KeyChord::new("B").win()).is_err());
+	}
+
+	#[test]
+	fn a_refused_chord_says_what_it_needs() {
+		let said = |status, modifiers| refusal(status, modifiers).to_string();
+		for modifiers in [OPTION_KEY, SHIFT_KEY, OPTION_KEY | SHIFT_KEY] {
+			assert!(said(EVENT_INTERNAL_ERROR, modifiers).contains("Cmd or Control"));
+		}
+		for modifiers in [0, CMD_KEY | OPTION_KEY, CONTROL_KEY] {
+			assert_eq!(said(EVENT_INTERNAL_ERROR, modifiers), "the system refused (status -9868)");
+		}
+		assert!(matches!(refusal(EVENT_HOT_KEY_EXISTS, OPTION_KEY), Error::Taken));
 	}
 
 	#[test]

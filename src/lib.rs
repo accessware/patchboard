@@ -121,9 +121,10 @@ impl<T: Send + 'static> Hotkeys<T> {
 	///
 	/// Holding the chord down repeats it, like any other key, so navigation keys can be held to
 	/// skim. Use [`register_without_repeat`](Self::register_without_repeat) for actions that
-	/// shouldn't.
+	/// shouldn't. On macOS, a chord never repeats.
 	///
-	/// A chord without Ctrl, Alt, or Win takes its key from every other program.
+	/// A chord without Ctrl, Alt, or Win takes its key from every other program. macOS 15 and later
+	/// refuse one that has only Alt, which is Option there, or Shift, or both.
 	///
 	/// # Errors
 	///

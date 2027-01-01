@@ -48,8 +48,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
+          targets: aarch64-apple-darwin, x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --all-targets
+      # Each platform has its own code, and checking it doesn't need that platform.
+      - run: cargo check --all-targets --target x86_64-unknown-linux-gnu --target aarch64-apple-darwin --target x86_64-pc-windows-msvc
   docs:
     name: Docs
     runs-on: ubuntu-latest
