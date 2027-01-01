@@ -1,6 +1,6 @@
 [package]
 name = "patchboard"
-version = "0.1.0"
+version = "0.2.0"
 description = "Registers keyboard shortcuts that work system-wide, whichever program has focus, and passes a value of your choosing to a callback when one is pressed."
 readme = "README.md"
 repository = "https://github.com/accessware/patchboard"

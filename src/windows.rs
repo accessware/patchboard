@@ -91,17 +91,16 @@ impl<T: Send + 'static> Hotkeys<T> {
 		answer.recv().ok()
 	}
 
-	pub fn register(&self, chord: &KeyChord, value: T, repeat: bool) -> Result<(), Error> {
+	pub fn register(&self, chord: KeyChord, value: T, repeat: bool) -> Result<(), Error> {
 		// Looked up on the caller's thread, since a layout belongs to a thread, and the user
 		// chooses it for the ones that have windows.
 		let (modifiers, key) = to_hotkey(chord, repeat).ok_or(Error::NoSuchKey)?;
-		let chord = *chord;
 		self.ask(|reply| Command::Register { chord, modifiers, key, value, reply })
 			.unwrap_or_else(|| Err(Error::Other(io::Error::other("the hotkey thread has ended"))))
 	}
 
-	pub fn unregister(&self, chord: &KeyChord) -> bool {
-		self.ask(|reply| Command::Unregister { chord: *chord, reply }).unwrap_or(false)
+	pub fn unregister(&self, chord: KeyChord) -> bool {
+		self.ask(|reply| Command::Unregister { chord, reply }).unwrap_or(false)
 	}
 
 	pub fn clear(&self) {
@@ -197,7 +196,7 @@ fn next_id<T>(last: i32, registered: &[Registered<T>]) -> i32 {
 }
 
 /// `None` for a key this keyboard layout can't produce.
-fn to_hotkey(chord: &KeyChord, repeat: bool) -> Option<(HOT_KEY_MODIFIERS, u32)> {
+fn to_hotkey(chord: KeyChord, repeat: bool) -> Option<(HOT_KEY_MODIFIERS, u32)> {
 	let mut flags = if repeat { HOT_KEY_MODIFIERS(0) } else { MOD_NOREPEAT };
 	for (modifiers, flag) in [
 		(Modifiers::CTRL | Modifiers::RAW_CTRL, MOD_CONTROL),
@@ -237,8 +236,10 @@ fn virtual_key(key: Key) -> Option<u32> {
 		return Some(0x70 + u32::from(number) - 1);
 	}
 	let ch = key.as_char()?;
-	// Always the numpad's. Elsewhere many layouts type these with Shift, which the chord doesn't have, so a US one would give the keys for = and 8.
 	match ch {
+		// Their own virtual keys on every layout. Looking them up fails on one that types no Latin letters, such as a Russian one.
+		'A'..='Z' | '0'..='9' => return Some(u32::from(ch)),
+		// Always the numpad's. Elsewhere many layouts type these with Shift, which the chord doesn't have, so a US one would give the keys for = and 8.
 		'*' => return Some(0x6A),
 		'+' => return Some(0x6B),
 		_ => {}
@@ -256,6 +257,13 @@ mod tests {
 	use std::{
 		sync::{Arc, mpsc::RecvTimeoutError},
 		time::Instant,
+	};
+
+	use windows::{
+		Win32::UI::Input::KeyboardAndMouse::{
+			ActivateKeyboardLayout, GetKeyboardLayout, KLF_NOTELLSHELL, LoadKeyboardLayoutW, UnloadKeyboardLayout,
+		},
+		core::w,
 	};
 
 	use super::*;
@@ -281,8 +289,8 @@ mod tests {
 	#[test]
 	fn a_press_calls_back_with_its_own_value() {
 		let (hotkeys, pressed) = recording();
-		hotkeys.register(&chord("F13"), "first", true).unwrap();
-		hotkeys.register(&chord("F14"), "second", false).unwrap();
+		hotkeys.register(chord("F13"), "first", true).unwrap();
+		hotkeys.register(chord("F14"), "second", false).unwrap();
 		press(&hotkeys, 2);
 		press(&hotkeys, 1);
 		assert_eq!(pressed.recv_timeout(SOON), Ok("second"));
@@ -295,24 +303,24 @@ mod tests {
 		let (first, _pressed) = recording();
 		let (second, _pressed) = recording();
 		let chord = chord("F15");
-		first.register(&chord, "", true).unwrap();
-		assert!(taken(first.register(&chord, "", true)), "the same program can't have it twice");
-		assert!(taken(second.register(&chord, "", false)));
-		assert!(first.unregister(&chord));
-		assert!(!first.unregister(&chord));
-		second.register(&chord, "", false).unwrap();
+		first.register(chord, "", true).unwrap();
+		assert!(taken(first.register(chord, "", true)), "the same program can't have it twice");
+		assert!(taken(second.register(chord, "", false)));
+		assert!(first.unregister(chord));
+		assert!(!first.unregister(chord));
+		second.register(chord, "", false).unwrap();
 		second.clear();
-		first.register(&chord, "", true).unwrap();
+		first.register(chord, "", true).unwrap();
 		drop(first);
-		second.register(&chord, "", true).unwrap();
+		second.register(chord, "", true).unwrap();
 	}
 
 	#[test]
 	fn one_failure_leaves_the_others_working() {
 		let (hotkeys, pressed) = recording();
-		hotkeys.register(&chord("F16"), "works", true).unwrap();
-		assert!(matches!(hotkeys.register(&chord("字"), "", true), Err(Error::NoSuchKey)));
-		assert!(matches!(hotkeys.register(&chord("F16"), "", true), Err(Error::Taken)));
+		hotkeys.register(chord("F16"), "works", true).unwrap();
+		assert!(matches!(hotkeys.register(chord("字"), "", true), Err(Error::NoSuchKey)));
+		assert!(matches!(hotkeys.register(chord("F16"), "", true), Err(Error::Taken)));
 		press(&hotkeys, 1);
 		assert_eq!(pressed.recv_timeout(SOON), Ok("works"));
 	}
@@ -320,9 +328,9 @@ mod tests {
 	#[test]
 	fn a_press_on_its_way_never_reaches_a_later_hotkey() {
 		let (hotkeys, pressed) = recording();
-		hotkeys.register(&chord("F17"), "old", true).unwrap();
+		hotkeys.register(chord("F17"), "old", true).unwrap();
 		hotkeys.clear();
-		hotkeys.register(&chord("F17"), "new", true).unwrap();
+		hotkeys.register(chord("F17"), "new", true).unwrap();
 		press(&hotkeys, 1);
 		press(&hotkeys, 2);
 		assert_eq!(pressed.recv_timeout(SOON), Ok("new"));
@@ -335,8 +343,8 @@ mod tests {
 			assert!(works, "this callback fails");
 			sender.send(()).unwrap();
 		});
-		hotkeys.register(&chord("F18"), false, true).unwrap();
-		hotkeys.register(&chord("F19"), true, true).unwrap();
+		hotkeys.register(chord("F18"), false, true).unwrap();
+		hotkeys.register(chord("F19"), true, true).unwrap();
 		press(&hotkeys, 1);
 		press(&hotkeys, 2);
 		pressed.recv_timeout(SOON).unwrap();
@@ -352,7 +360,7 @@ mod tests {
 			drop(hotkeys);
 			sender.send(()).unwrap();
 		});
-		hotkeys.register(&chord("F20"), (), true).unwrap();
+		hotkeys.register(chord("F20"), (), true).unwrap();
 		// Held over both, or the callback could look before there's anything to drop.
 		let mut held = slot.lock().unwrap();
 		press(&hotkeys, 1);
@@ -370,7 +378,7 @@ mod tests {
 			sender.send(()).unwrap();
 			let _ = stuck.recv();
 		});
-		hotkeys.register(&chord("F21"), (), true).unwrap();
+		hotkeys.register(chord("F21"), (), true).unwrap();
 		press(&hotkeys, 1);
 		started.recv_timeout(SOON).unwrap();
 		let dropping = Instant::now();
@@ -381,16 +389,37 @@ mod tests {
 
 	#[test]
 	fn a_chord_becomes_modifiers_and_a_key() {
-		let (modifiers, key) = to_hotkey(&KeyChord::new("Enter").alt().shift(), true).unwrap();
+		let (modifiers, key) = to_hotkey(KeyChord::new("Enter").alt().shift(), true).unwrap();
 		assert_eq!((modifiers, key), (MOD_ALT | MOD_SHIFT, 0x0D));
-		let (modifiers, key) = to_hotkey(&KeyChord::new("Up").raw_ctrl().win(), true).unwrap();
+		let (modifiers, key) = to_hotkey(KeyChord::new("Up").raw_ctrl().win(), true).unwrap();
 		assert_eq!((modifiers, key), (MOD_CONTROL | MOD_WIN, 0x26));
 	}
 
 	#[test]
 	fn a_chord_that_should_not_repeat_says_so_to_windows() {
-		let (modifiers, key) = to_hotkey(&KeyChord::new("B").alt().shift(), false).unwrap();
+		let (modifiers, key) = to_hotkey(KeyChord::new("B").alt().shift(), false).unwrap();
 		assert_eq!((modifiers, key), (MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'B')));
+	}
+
+	/// The layout is only this thread's, so it has one of its own.
+	#[test]
+	fn letters_and_digits_are_found_on_a_layout_without_latin_letters() {
+		let found = thread::spawn(|| {
+			// SAFETY: the layouts are ones Windows gave out, and the ID is a string that ends in NUL.
+			unsafe {
+				let before = GetKeyboardLayout(0);
+				let russian = LoadKeyboardLayoutW(w!("00000419"), KLF_NOTELLSHELL).unwrap();
+				ActivateKeyboardLayout(russian, KLF_NOTELLSHELL).unwrap();
+				let looked_up = VkKeyScanW(u16::from(b'O'));
+				let found = ["O", "1"].map(|key| virtual_key(key.parse().unwrap()));
+				let _ = ActivateKeyboardLayout(before, KLF_NOTELLSHELL);
+				if russian != before {
+					let _ = UnloadKeyboardLayout(russian);
+				}
+				(looked_up, found)
+			}
+		});
+		assert_eq!(found.join().unwrap(), (-1, [Some(u32::from(b'O')), Some(u32::from(b'1'))]));
 	}
 
 	#[test]

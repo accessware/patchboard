@@ -19,7 +19,7 @@ let hotkeys = Hotkeys::new(move |&action| {
 });
 for (chord, action) in [("Ctrl+Alt+H", Action::ShowHide), ("Ctrl+Alt+Down", Action::NextItem)] {
 	let chord = chord.parse::<KeyChord>().expect("the chord is valid");
-	match hotkeys.register(&chord, action) {
+	match hotkeys.register(chord, action) {
 		// This platform has none, so there's nothing the user can do about it.
 		Ok(()) | Err(Error::Unsupported) => {}
 		Err(error) => eprintln!("{} won't work: {error}", chord.to_platform_string()),
@@ -54,7 +54,7 @@ let hotkeys = Hotkeys::new(|&action| wx_tasks::post_to_ui(move || run(action)));
 | Windows | Yes, with `RegisterHotKey` |
 | Linux and macOS | No. Everything compiles, and each registration returns `Error::Unsupported` |
 
-On Windows, a character key is looked up in the keyboard layout of the thread that registers it. If the user switches layouts, register the hotkeys again to follow the new one. `*` and `+` are always the numeric keypad's. Windows keeps some chords for itself, such as Win+L, and reports those as taken.
+On Windows, letters and digits work on any keyboard layout, including one without Latin letters. Punctuation is looked up in the layout of the thread that registers it. If the user switches layouts, register the hotkeys again to follow the new one. `*` and `+` are always the numeric keypad's. Windows keeps some chords for itself, such as Win+L, and reports those as taken.
 
 To try it, run `cargo run --example demo`.
 

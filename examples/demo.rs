@@ -16,8 +16,7 @@ fn main() {
 	];
 	for (chord, name, repeat) in bindings {
 		let chord = chord.parse::<KeyChord>().expect("the chord is valid");
-		let result =
-			if repeat { hotkeys.register(&chord, name) } else { hotkeys.register_without_repeat(&chord, name) };
+		let result = if repeat { hotkeys.register(chord, name) } else { hotkeys.register_without_repeat(chord, name) };
 		match result {
 			Ok(()) => println!("{}: {name}", chord.to_platform_string()),
 			Err(error) => println!("{} won't work: {error}", chord.to_platform_string()),

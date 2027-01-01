@@ -21,7 +21,7 @@
 //! let bindings = [("Ctrl+Alt+H", Action::ShowHide), ("Ctrl+Alt+Down", Action::NextItem)];
 //! for (chord, action) in bindings {
 //!     let chord = chord.parse::<KeyChord>().expect("the chord is valid");
-//!     match hotkeys.register(&chord, action) {
+//!     match hotkeys.register(chord, action) {
 //!         // This platform has none, so there's nothing the user can do about it.
 //!         Ok(()) | Err(Error::Unsupported) => {}
 //!         Err(error) => eprintln!("{} won't work: {error}", chord.to_platform_string()),
@@ -42,7 +42,7 @@ mod windows;
 
 use std::{error, fmt, io};
 
-pub use key_chord::KeyChord;
+pub use key_chord::{self, KeyChord};
 #[cfg(not(windows))]
 use unsupported as platform;
 #[cfg(windows)]
@@ -127,7 +127,7 @@ impl<T: Send + 'static> Hotkeys<T> {
 	/// # Panics
 	///
 	/// If it's called from the callback, which would wait for itself.
-	pub fn register(&self, chord: &KeyChord, value: T) -> Result<(), Error> {
+	pub fn register(&self, chord: KeyChord, value: T) -> Result<(), Error> {
 		self.0.register(chord, value, true)
 	}
 
@@ -142,7 +142,7 @@ impl<T: Send + 'static> Hotkeys<T> {
 	/// # Panics
 	///
 	/// If it's called from the callback, which would wait for itself.
-	pub fn register_without_repeat(&self, chord: &KeyChord, value: T) -> Result<(), Error> {
+	pub fn register_without_repeat(&self, chord: KeyChord, value: T) -> Result<(), Error> {
 		self.0.register(chord, value, false)
 	}
 
@@ -152,7 +152,7 @@ impl<T: Send + 'static> Hotkeys<T> {
 	///
 	/// If it's called from the callback, which would wait for itself.
 	#[allow(clippy::must_use_candidate, reason = "most callers don't mind if it wasn't")]
-	pub fn unregister(&self, chord: &KeyChord) -> bool {
+	pub fn unregister(&self, chord: KeyChord) -> bool {
 		self.0.unregister(chord)
 	}
 

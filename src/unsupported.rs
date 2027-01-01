@@ -14,11 +14,11 @@ impl<T> Hotkeys<T> {
 		Self(PhantomData)
 	}
 
-	pub fn register(&self, _chord: &KeyChord, _value: T, _repeat: bool) -> Result<(), Error> {
+	pub fn register(&self, _chord: KeyChord, _value: T, _repeat: bool) -> Result<(), Error> {
 		Err(Error::Unsupported)
 	}
 
-	pub fn unregister(&self, _chord: &KeyChord) -> bool {
+	pub fn unregister(&self, _chord: KeyChord) -> bool {
 		false
 	}
 
@@ -33,8 +33,8 @@ mod tests {
 	fn every_registration_says_it_is_unsupported() {
 		let hotkeys = Hotkeys::new(|()| {});
 		let chord = KeyChord::new("H").ctrl().alt();
-		assert!(matches!(hotkeys.register(&chord, ()), Err(Error::Unsupported)));
-		assert!(matches!(hotkeys.register_without_repeat(&chord, ()), Err(Error::Unsupported)));
-		assert!(!hotkeys.unregister(&chord));
+		assert!(matches!(hotkeys.register(chord, ()), Err(Error::Unsupported)));
+		assert!(matches!(hotkeys.register_without_repeat(chord, ()), Err(Error::Unsupported)));
+		assert!(!hotkeys.unregister(chord));
 	}
 }

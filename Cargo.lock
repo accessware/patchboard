@@ -10,7 +10,7 @@ checksum = "329ddee76943422b35ec3e41bee406c84fc318faa956ae72df84ceb68a5af3fa"
 
 [[package]]
 name = "patchboard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "key-chord",
  "windows",
