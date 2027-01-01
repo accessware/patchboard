@@ -12,7 +12,7 @@ use std::{
 	time::Duration,
 };
 
-use key_chord::KeyChord;
+use key_chord::{Key, KeyChord, Modifiers};
 use windows::Win32::{
 	Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, LPARAM, WPARAM},
 	System::Threading::GetCurrentThreadId,
@@ -95,13 +95,13 @@ impl<T: Send + 'static> Hotkeys<T> {
 		// Looked up on the caller's thread, since a layout belongs to a thread, and the user
 		// chooses it for the ones that have windows.
 		let (modifiers, key) = to_hotkey(chord, repeat).ok_or(Error::NoSuchKey)?;
-		let chord = chord.clone();
+		let chord = *chord;
 		self.ask(|reply| Command::Register { chord, modifiers, key, value, reply })
 			.unwrap_or_else(|| Err(Error::Other(io::Error::other("the hotkey thread has ended"))))
 	}
 
 	pub fn unregister(&self, chord: &KeyChord) -> bool {
-		self.ask(|reply| Command::Unregister { chord: chord.clone(), reply }).unwrap_or(false)
+		self.ask(|reply| Command::Unregister { chord: *chord, reply }).unwrap_or(false)
 	}
 
 	pub fn clear(&self) {
@@ -172,7 +172,7 @@ fn run<T>(commands: &Receiver<Command<T>>, on_press: &mut impl FnMut(&T)) {
 				}
 				Ok(Command::Unregister { chord, reply }) => {
 					let before = registered.len();
-					registered.retain(|hotkey| !hotkey.chord.conflicts_with(&chord));
+					registered.retain(|hotkey| !hotkey.chord.conflicts_with(chord));
 					let _ = reply.send(registered.len() < before);
 				}
 				Ok(Command::Clear { reply }) => {
@@ -198,52 +198,51 @@ fn next_id<T>(last: i32, registered: &[Registered<T>]) -> i32 {
 
 /// `None` for a key this keyboard layout can't produce.
 fn to_hotkey(chord: &KeyChord, repeat: bool) -> Option<(HOT_KEY_MODIFIERS, u32)> {
-	let mut modifiers = if repeat { HOT_KEY_MODIFIERS(0) } else { MOD_NOREPEAT };
-	if chord.ctrl || chord.raw_ctrl {
-		modifiers |= MOD_CONTROL;
+	let mut flags = if repeat { HOT_KEY_MODIFIERS(0) } else { MOD_NOREPEAT };
+	for (modifiers, flag) in [
+		(Modifiers::CTRL | Modifiers::RAW_CTRL, MOD_CONTROL),
+		(Modifiers::ALT, MOD_ALT),
+		(Modifiers::SHIFT, MOD_SHIFT),
+		(Modifiers::WIN, MOD_WIN),
+	] {
+		if chord.modifiers().intersects(modifiers) {
+			flags |= flag;
+		}
 	}
-	if chord.alt {
-		modifiers |= MOD_ALT;
-	}
-	if chord.shift {
-		modifiers |= MOD_SHIFT;
-	}
-	if chord.win {
-		modifiers |= MOD_WIN;
-	}
-	virtual_key(&chord.key).map(|key| (modifiers, key))
+	virtual_key(chord.key()).map(|key| (flags, key))
 }
 
-fn virtual_key(name: &str) -> Option<u32> {
-	// Named keys first, since none of them is a single character.
-	let named = match name {
-		"Enter" => 0x0D,
-		"Tab" => 0x09,
-		"Space" => 0x20,
-		"Backspace" => 0x08,
-		"Delete" => 0x2E,
-		"Escape" => 0x1B,
-		"Home" => 0x24,
-		"End" => 0x23,
-		"PageUp" => 0x21,
-		"PageDown" => 0x22,
-		"Left" => 0x25,
-		"Up" => 0x26,
-		"Right" => 0x27,
-		"Down" => 0x28,
+fn virtual_key(key: Key) -> Option<u32> {
+	let named = match key {
+		Key::ENTER => 0x0D,
+		Key::TAB => 0x09,
+		Key::SPACE => 0x20,
+		Key::BACKSPACE => 0x08,
+		Key::DELETE => 0x2E,
+		Key::ESCAPE => 0x1B,
+		Key::HOME => 0x24,
+		Key::END => 0x23,
+		Key::PAGE_UP => 0x21,
+		Key::PAGE_DOWN => 0x22,
+		Key::LEFT => 0x25,
+		Key::UP => 0x26,
+		Key::RIGHT => 0x27,
+		Key::DOWN => 0x28,
 		_ => 0,
 	};
 	if named != 0 {
 		return Some(named);
 	}
-	if let Some(digits) = name.strip_prefix('F')
-		&& let Ok(number) = digits.parse::<u32>()
-		&& (1..=24).contains(&number)
-	{
-		return Some(0x70 + number - 1);
+	if let Some(number) = key.function_number() {
+		return Some(0x70 + u32::from(number) - 1);
 	}
-	let mut chars = name.chars();
-	let (Some(ch), None) = (chars.next(), chars.next()) else { return None };
+	let ch = key.as_char()?;
+	// Always the numpad's. Elsewhere many layouts type these with Shift, which the chord doesn't have, so a US one would give the keys for = and 8.
+	match ch {
+		'*' => return Some(0x6A),
+		'+' => return Some(0x6B),
+		_ => {}
+	}
 	let code = u16::try_from(u32::from(ch)).ok()?;
 	// SAFETY: takes no pointers.
 	let scanned = unsafe { VkKeyScanW(code) };
@@ -265,7 +264,7 @@ mod tests {
 
 	/// A chord for one test, since hotkeys are shared by the whole system, tests included. No keyboard has these keys.
 	fn chord(key: &str) -> KeyChord {
-		KeyChord::new(true, true, true, key).with_win(true)
+		KeyChord::new(key).ctrl().alt().shift().win()
 	}
 
 	/// Has the thread think the hotkey registered with `id` was pressed.
@@ -382,23 +381,27 @@ mod tests {
 
 	#[test]
 	fn a_chord_becomes_modifiers_and_a_key() {
-		let (modifiers, key) = to_hotkey(&KeyChord::new(false, true, true, "Enter"), true).unwrap();
+		let (modifiers, key) = to_hotkey(&KeyChord::new("Enter").alt().shift(), true).unwrap();
 		assert_eq!((modifiers, key), (MOD_ALT | MOD_SHIFT, 0x0D));
-		let (modifiers, key) =
-			to_hotkey(&KeyChord::new_raw_ctrl(true, false, false, "Up").with_win(true), true).unwrap();
+		let (modifiers, key) = to_hotkey(&KeyChord::new("Up").raw_ctrl().win(), true).unwrap();
 		assert_eq!((modifiers, key), (MOD_CONTROL | MOD_WIN, 0x26));
 	}
 
 	#[test]
 	fn a_chord_that_should_not_repeat_says_so_to_windows() {
-		let (modifiers, key) = to_hotkey(&KeyChord::new(false, true, true, "B"), false).unwrap();
+		let (modifiers, key) = to_hotkey(&KeyChord::new("B").alt().shift(), false).unwrap();
 		assert_eq!((modifiers, key), (MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'B')));
 	}
 
 	#[test]
+	fn times_and_plus_are_the_numpads() {
+		assert_eq!(virtual_key(Key::try_from('*').unwrap()), Some(0x6A));
+		assert_eq!(virtual_key(Key::try_from('+').unwrap()), Some(0x6B));
+	}
+
+	#[test]
 	fn a_function_key_lands_in_its_own_range() {
-		assert_eq!(virtual_key("F1"), Some(0x70));
-		assert_eq!(virtual_key("F12"), Some(0x7B));
-		assert_eq!(virtual_key("F25"), None);
+		assert_eq!(Key::function(1).and_then(virtual_key), Some(0x70));
+		assert_eq!(Key::function(12).and_then(virtual_key), Some(0x7B));
 	}
 }

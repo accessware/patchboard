@@ -14,7 +14,7 @@ rust-version = "1.88.0"
 default-target = "x86_64-pc-windows-msvc"
 
 [dependencies]
-key-chord = "0.2.3"
+key-chord = "0.3.0"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = [

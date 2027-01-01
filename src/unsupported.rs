@@ -32,7 +32,7 @@ mod tests {
 	#[test]
 	fn every_registration_says_it_is_unsupported() {
 		let hotkeys = Hotkeys::new(|()| {});
-		let chord = KeyChord::new(true, true, false, "H");
+		let chord = KeyChord::new("H").ctrl().alt();
 		assert!(matches!(hotkeys.register(&chord, ()), Err(Error::Unsupported)));
 		assert!(matches!(hotkeys.register_without_repeat(&chord, ()), Err(Error::Unsupported)));
 		assert!(!hotkeys.unregister(&chord));

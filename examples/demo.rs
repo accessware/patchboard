@@ -15,12 +15,12 @@ fn main() {
 		("Ctrl+Alt+Shift+Q", "quit", false),
 	];
 	for (chord, name, repeat) in bindings {
-		let chord = KeyChord::parse(chord).expect("the chord is valid");
+		let chord = chord.parse::<KeyChord>().expect("the chord is valid");
 		let result =
 			if repeat { hotkeys.register(&chord, name) } else { hotkeys.register_without_repeat(&chord, name) };
 		match result {
-			Ok(()) => println!("{}: {name}", chord.to_display_string()),
-			Err(error) => println!("{} won't work: {error}", chord.to_display_string()),
+			Ok(()) => println!("{}: {name}", chord.to_platform_string()),
+			Err(error) => println!("{} won't work: {error}", chord.to_platform_string()),
 		}
 	}
 	for name in pressed {

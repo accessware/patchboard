@@ -20,11 +20,11 @@
 //! });
 //! let bindings = [("Ctrl+Alt+H", Action::ShowHide), ("Ctrl+Alt+Down", Action::NextItem)];
 //! for (chord, action) in bindings {
-//!     let chord = KeyChord::parse(chord).expect("the chord is valid");
+//!     let chord = chord.parse::<KeyChord>().expect("the chord is valid");
 //!     match hotkeys.register(&chord, action) {
 //!         // This platform has none, so there's nothing the user can do about it.
 //!         Ok(()) | Err(Error::Unsupported) => {}
-//!         Err(error) => eprintln!("{} won't work: {error}", chord.to_display_string()),
+//!         Err(error) => eprintln!("{} won't work: {error}", chord.to_platform_string()),
 //!     }
 //! }
 //! for action in pressed {
