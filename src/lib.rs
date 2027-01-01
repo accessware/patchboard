@@ -63,7 +63,8 @@ pub enum Error {
 	/// No key on the keyboard layout in use types the chord's character.
 	NoSuchKey,
 	/// Something already has the chord, nearly always another program, or else a hotkey this one
-	/// registered before.
+	/// registered before. macOS lets programs share a chord, so there it's only one this app
+	/// registered before, or one that the system keeps for itself.
 	Taken,
 	/// The system refused for another reason.
 	Other(io::Error),

@@ -13,7 +13,10 @@ use std::{
 	ptr::null_mut,
 	sync::{
 		Arc, LazyLock, Mutex, Once, OnceLock, PoisonError,
-		atomic::{AtomicU32, Ordering::Relaxed},
+		atomic::{
+			AtomicBool, AtomicU32,
+			Ordering::{Relaxed, SeqCst},
+		},
 		mpsc::{self, Receiver, Sender},
 	},
 	thread::{self, ThreadId},
@@ -33,6 +36,7 @@ const EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 const TYPE_EVENT_HOT_KEY_ID: u32 = u32::from_be_bytes(*b"hkid");
 const SIGNATURE: u32 = u32::from_be_bytes(*b"Ptbd");
 const EVENT_HOT_KEY_EXISTS: OsStatus = -9878;
+const EVENT_NOT_HANDLED: OsStatus = -9874;
 
 const CMD_KEY: u32 = 0x0100;
 const SHIFT_KEY: u32 = 0x0200;
@@ -70,7 +74,7 @@ unsafe extern "C" {
 	fn InstallEventHandler(
 		target: EventTarget,
 		handler: Handler,
-		count: u32,
+		count: usize,
 		types: *const EventTypeSpec,
 		data: *mut c_void,
 		out: *mut *mut c_void,
@@ -114,6 +118,9 @@ unsafe extern "C" {
 /// Where a press goes: the thread that calls back for the `Hotkeys` that registered it.
 static ROUTES: LazyLock<Mutex<HashMap<u32, Sender<u32>>>> = LazyLock::new(Mutex::default);
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+/// Carbon's header marks installing a handler, registering a hotkey and unregistering one as not thread safe, so
+/// they're made one at a time.
+static CARBON: Mutex<()> = Mutex::new(());
 
 extern "C" fn on_event(_next: *mut c_void, event: *mut c_void, _data: *mut c_void) -> OsStatus {
 	let mut id = EventHotKeyId { signature: 0, id: 0 };
@@ -131,8 +138,11 @@ extern "C" fn on_event(_next: *mut c_void, event: *mut c_void, _data: *mut c_voi
 	};
 	if status == 0 && id.signature == SIGNATURE {
 		deliver(id.id);
+		0
+	} else {
+		// Left for whatever else in the app listens for hotkeys.
+		EVENT_NOT_HANDLED
 	}
-	0
 }
 
 /// Has the callback's thread look up the hotkey that was pressed.
@@ -148,6 +158,7 @@ fn install_handler() -> Result<(), Error> {
 	static INSTALL: Once = Once::new();
 	static STATUS: OnceLock<OsStatus> = OnceLock::new();
 	INSTALL.call_once(|| {
+		let _one_at_a_time = CARBON.lock().unwrap_or_else(PoisonError::into_inner);
 		let spec = EventTypeSpec { class: EVENT_CLASS_KEYBOARD, kind: EVENT_HOT_KEY_PRESSED };
 		let mut handler = null_mut();
 		// SAFETY: the spec and the out pointer live through the call. The handler stays for good.
@@ -173,12 +184,14 @@ struct Registered {
 	hot_key: *mut c_void,
 }
 
-// SAFETY: the reference is only ever handed back to the system, and the system allows that from any thread.
+// SAFETY: the reference is only ever handed back to the system, and only under `CARBON`, which is how Carbon's
+// calls are made from any thread.
 unsafe impl Send for Registered {}
 
 impl Registered {
 	fn give_back(&self) {
 		ROUTES.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.id);
+		let _one_at_a_time = CARBON.lock().unwrap_or_else(PoisonError::into_inner);
 		// SAFETY: this came from `RegisterEventHotKey`, and is given back once.
 		unsafe { UnregisterEventHotKey(self.hot_key) };
 	}
@@ -190,6 +203,8 @@ pub struct Hotkeys<T> {
 	values: Arc<Mutex<Vec<(u32, T)>>>,
 	/// `None` only while it's being dropped, which is what stops the thread.
 	presses: Option<Sender<u32>>,
+	/// Set when dropping, so that presses still queued don't call back.
+	closed: Arc<AtomicBool>,
 	/// Never sent anything. The thread lets go of its end when it stops.
 	stopped: Mutex<Receiver<()>>,
 	thread: ThreadId,
@@ -201,11 +216,16 @@ impl<T: Send + 'static> Hotkeys<T> {
 		let (stopping, stopped) = mpsc::channel();
 		let values: Arc<Mutex<Vec<(u32, T)>>> = Arc::default();
 		let shared = Arc::clone(&values);
+		let closed = Arc::new(AtomicBool::new(false));
+		let stop = Arc::clone(&closed);
 		let thread = thread::Builder::new()
 			.name("patchboard".into())
 			.spawn(move || {
 				for id in receiver {
 					let values = shared.lock().unwrap_or_else(PoisonError::into_inner);
+					if stop.load(SeqCst) {
+						continue;
+					}
 					if let Some((_, value)) = values.iter().find(|(known, _)| *known == id) {
 						// The panic hook has reported it, and the other hotkeys would stop working too.
 						let _ = catch_unwind(AssertUnwindSafe(|| on_press(value)));
@@ -218,6 +238,7 @@ impl<T: Send + 'static> Hotkeys<T> {
 			registered: Mutex::default(),
 			values,
 			presses: Some(sender),
+			closed,
 			stopped: Mutex::new(stopped),
 			thread: thread.thread().id(),
 		}
@@ -239,6 +260,7 @@ impl<T: Send + 'static> Hotkeys<T> {
 		// Before it's registered, so that no press can arrive without a route.
 		ROUTES.lock().unwrap_or_else(PoisonError::into_inner).insert(id, presses);
 		let mut hot_key = null_mut();
+		let one_at_a_time = CARBON.lock().unwrap_or_else(PoisonError::into_inner);
 		// SAFETY: the out pointer lives through the call.
 		let status = unsafe {
 			RegisterEventHotKey(
@@ -250,6 +272,7 @@ impl<T: Send + 'static> Hotkeys<T> {
 				&raw mut hot_key,
 			)
 		};
+		drop(one_at_a_time);
 		let registration = Registered { id, chord, hot_key };
 		match status {
 			0 => {
@@ -268,7 +291,7 @@ impl<T: Send + 'static> Hotkeys<T> {
 		self.check_thread();
 		let gone: Vec<_> = {
 			let mut registered = self.registered.lock().unwrap_or_else(PoisonError::into_inner);
-			registered.extract_if(.., |hotkey| hotkey.chord.conflicts_with(chord)).collect()
+			registered.extract_if(.., |hotkey| hotkey.chord == chord).collect()
 		};
 		self.forget(&gone);
 		!gone.is_empty()
@@ -285,7 +308,10 @@ impl<T: Send + 'static> Hotkeys<T> {
 		for hotkey in gone {
 			hotkey.give_back();
 		}
-		self.values.lock().unwrap_or_else(PoisonError::into_inner).retain(|(id, _)| gone.iter().all(|hotkey| hotkey.id != *id));
+		self.values
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.retain(|(id, _)| gone.iter().all(|hotkey| hotkey.id != *id));
 	}
 }
 
@@ -294,6 +320,7 @@ impl<T> Drop for Hotkeys<T> {
 		for hotkey in self.registered.get_mut().unwrap_or_else(PoisonError::into_inner).drain(..) {
 			hotkey.give_back();
 		}
+		self.closed.store(true, SeqCst);
 		self.presses = None;
 		// Dropped by the callback, the thread is still under it, and stops once it returns.
 		if thread::current().id() != self.thread {
@@ -311,9 +338,12 @@ fn modifiers(chord: KeyChord) -> Result<u32, Error> {
 		return Err(Error::Other(io::Error::other("a Mac has no Windows key")));
 	}
 	let mut flags = 0;
-	for (modifier, flag) in
-		[(Modifiers::CTRL, CMD_KEY), (Modifiers::RAW_CTRL, CONTROL_KEY), (Modifiers::ALT, OPTION_KEY), (Modifiers::SHIFT, SHIFT_KEY)]
-	{
+	for (modifier, flag) in [
+		(Modifiers::CTRL, CMD_KEY),
+		(Modifiers::RAW_CTRL, CONTROL_KEY),
+		(Modifiers::ALT, OPTION_KEY),
+		(Modifiers::SHIFT, SHIFT_KEY),
+	] {
 		if held.intersects(modifier) {
 			flags |= flag;
 		}
@@ -358,7 +388,9 @@ fn key_code(key: Key) -> Option<u32> {
 	let wanted = ch.to_ascii_uppercase();
 	let by_layout = layout_characters().iter().position(|typed| *typed == Some(wanted));
 	// A layout that types digits only with Shift, such as a French one, still has them in their row.
-	by_layout.or_else(|| ANSI.iter().position(|typed| *typed == Some(wanted)).filter(|_| ch.is_ascii_digit())).and_then(|code| u32::try_from(code).ok())
+	by_layout
+		.or_else(|| ANSI.iter().position(|typed| *typed == Some(wanted)).filter(|_| ch.is_ascii_digit()))
+		.and_then(|code| u32::try_from(code).ok())
 }
 
 /// The character each of the first 51 keys types, unshifted, on a US keyboard, by key code.
@@ -402,7 +434,7 @@ fn layout_characters() -> [Option<char>; 51] {
 			let mut dead_keys = 0;
 			let mut length = 0;
 			let mut text = [0u16; 4];
-			// No dead keys, so that a key that only starts an accent types nothing.
+			// Without the dead key state, so a dead key types its accent, which is dropped below unless it's ASCII.
 			let status = UCKeyTranslate(
 				layout,
 				code,
@@ -534,11 +566,7 @@ mod tests {
 		*held = Some(hotkeys);
 		drop(held);
 		dropped.recv_timeout(SOON).unwrap();
-		assert_eq!(
-			dropped.recv_timeout(SOON),
-			Err(mpsc::RecvTimeoutError::Disconnected),
-			"the thread should end"
-		);
+		assert_eq!(dropped.recv_timeout(SOON), Err(mpsc::RecvTimeoutError::Disconnected), "the thread should end");
 	}
 
 	#[test]
@@ -556,6 +584,41 @@ mod tests {
 		drop(hotkeys);
 		assert!(dropping.elapsed() < SOON);
 		drop(release);
+	}
+
+	#[test]
+	fn presses_queued_behind_a_slow_callback_are_dropped_with_the_hotkeys() {
+		let (release, held) = mpsc::channel::<()>();
+		let (sender, started) = mpsc::channel();
+		let calls = Arc::new(AtomicU32::new(0));
+		let counted = Arc::clone(&calls);
+		let hotkeys = Hotkeys::new(move |()| {
+			counted.fetch_add(1, Relaxed);
+			sender.send(()).unwrap();
+			let _ = held.recv();
+		});
+		hotkeys.register(chord("F2"), (), true).unwrap();
+		for _ in 0..4 {
+			press(&hotkeys, chord("F2"));
+		}
+		started.recv_timeout(SOON).unwrap();
+		drop(hotkeys);
+		drop(release);
+		thread::sleep(Duration::from_millis(200));
+		assert_eq!(calls.load(Relaxed), 1, "the three queued behind it are discarded");
+	}
+
+	#[test]
+	fn unregistering_one_kind_of_ctrl_leaves_the_other() {
+		let (hotkeys, pressed) = recording();
+		let command = KeyChord::new("F3").ctrl().alt().shift();
+		let control = KeyChord::new("F3").raw_ctrl().alt().shift();
+		hotkeys.register(command, "command", true).unwrap();
+		hotkeys.register(control, "control", true).unwrap();
+		assert!(hotkeys.unregister(command));
+		press(&hotkeys, control);
+		assert_eq!(pressed.recv_timeout(SOON), Ok("control"));
+		assert!(hotkeys.unregister(control));
 	}
 
 	#[test]
